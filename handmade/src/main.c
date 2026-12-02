@@ -40,6 +40,18 @@ static void sleep(uint16_t milliseconds) {
 
 static uint8_t is_usb2;
 
+/* SuperSpeed retry. A bridge that starts before its host finds no SuperSpeed
+ * partner and falls back to USB 2. When a host then configures it at USB 2,
+ * restart once and try SuperSpeed again: the host is present now.
+ * XDATA keeps its content across a CPU reset. The mark tells the next start
+ * that it is this retry, so a USB 2 only host causes one retry, not a loop.
+ * A SuperSpeed configuration allows the next retry: a host that restarts
+ * leaves the bridge at USB 2 again. */
+#define SS_RETRY_MARK   XDATA_REG8(0x5FF0)
+#define SS_RETRY_MAGIC  0xA5
+static uint8_t ss_retry_start;  /* this start is the automatic retry */
+static uint8_t ss_retry_due;    /* a host configured the device at USB 2 */
+
 /* Streaming PCIe state — configured via 0xF0 control message */
 static uint32_t dma_dwords;    /* total dwords remaining for streaming transfer */
 
@@ -251,6 +263,11 @@ static void handle_usb_control(void) {
       REG_USB_EP_CFG2 = USB_EP_CFG2_CLEAR_OUT;
       dma_dwords = 0;
       usb_send_zlp();
+      if (!is_usb2) {
+        ss_retry_start = 0;  /* SuperSpeed works: a later fallback may retry again */
+      } else if (!ss_retry_start) {
+        ss_retry_due = 1;
+      }
       uart_puts("[*** SET CONFIG ***]\n");
     } else if (bmReq == (USB_SETUP_DIR_HOST_TO_DEV | USB_SETUP_RECIP_INTERFACE) && bReq == USB_REQ_SET_INTERFACE) {
       REG_USB_EP_CFG2 = USB_EP_CFG2_CLEAR_IN;
@@ -530,6 +547,9 @@ void main(void) {
   // without this, UART has parity
   REG_UART_LCR &= ~LCR_PARITY_MASK;
 
+  ss_retry_start = (SS_RETRY_MARK == SS_RETRY_MAGIC);
+  SS_RETRY_MARK = 0x00;
+
   uart_puts("\n[BOOT]\n");
   gpio_set(GPIO_BOB_FLT_N, GPIO_INPUT);
   led_set_rgb(false, false, true);
@@ -559,7 +579,15 @@ void main(void) {
   ina231_init();
 
   while (1) {
-    // DO NOT PUT ANYTHING HERE, EVERYTHING SHOULD BE HANDLED IN INTERRUPTS
+    if (ss_retry_due) {
+      /* Let the status stage of SET_CONFIGURATION end first. */
+      sleep(50);
+      IE = 0;
+      uart_puts("[SS RETRY]\n");
+      SS_RETRY_MARK = SS_RETRY_MAGIC;
+      REG_CPU_RESET = 0x01;
+      while (1);
+    }
   }
 }
 
