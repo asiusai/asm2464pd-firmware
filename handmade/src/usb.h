@@ -175,6 +175,11 @@ static void usb_init_controller(uint8_t force_usb2) {
     if (force_usb2) {
         REG_CPU_MODE = CPU_MODE_USB2;
         REG_USB_PHY_CTRL_91C0 = 0x10;
+    } else {
+        /* A CPU reset keeps REG_CPU_MODE. After a USB 2 session it still holds
+         * CPU_MODE_USB2: the SuperSpeed link then trains, but the controller
+         * answers no request and never falls back. */
+        REG_CPU_MODE = CPU_MODE_USB3;
     }
 }
 
